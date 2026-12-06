@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 jobs:
   build:
@@ -83,11 +85,15 @@ jobs:
           APK=android/app/build/outputs/apk/debug/app-debug.apk
           if [ -f "$APK" ]; then ls -l "$APK"; else echo "APK NOT FOUND"; exit 1; fi
 
+      - name: Give the APK a fixed name (stable download link)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/UltimateMusicPlayer.apk
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: UltimateMusicPlayer-debug-apk
-          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/UltimateMusicPlayer.apk
           if-no-files-found: error
 
       - name: Publish APK to a GitHub Release (direct download link)
@@ -95,5 +101,56 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Debug build ${{ github.run_number }}
-          files: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          name: Ultimate Music Player (build ${{ github.run_number }})
+          make_latest: true
+          files: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/UltimateMusicPlayer.apk
+
+  website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Locate project (full tree or project.zip)
+        run: |
+          if [ -f package.json ]; then
+            echo "PROJECT_DIR=." >> "$GITHUB_ENV"
+          elif [ -f project.zip ]; then
+            mkdir -p _project
+            unzip -o -q project.zip -d _project
+            P=$(find _project -maxdepth 3 -name package.json -not -path "*/node_modules/*" | head -n1)
+            if [ -z "$P" ]; then echo "package.json not found inside project.zip"; exit 1; fi
+            echo "PROJECT_DIR=$(dirname "$P")" >> "$GITHUB_ENV"
+          else
+            echo "Neither package.json nor project.zip found in the repository root"
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build website
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+          touch www/.nojekyll
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload website
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ env.PROJECT_DIR }}/www
+
+      - name: Publish website (GitHub Pages)
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -103,6 +103,7 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: Ultimate Music Player (build ${{ github.run_number }})
           make_latest: true
+          body_path: ${{ env.PROJECT_DIR }}/RELEASE_NOTES.md
           files: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/UltimateMusicPlayer.apk
 
   website:

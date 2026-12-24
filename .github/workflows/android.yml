@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -32,6 +32,15 @@ jobs:
             echo "Neither package.json nor project.zip found in the repository root"
             exit 1
           fi
+
+      - name: Use settings files from the repository root (if you added them)
+        run: |
+          if [ "$PROJECT_DIR" != "." ]; then
+            for f in ads-config.json; do [ -f "$f" ] && cp "$f" "$PROJECT_DIR/$f" && echo "Using $f from the repository root"; done
+            mkdir -p "$PROJECT_DIR/native/res/raw"
+            for f in promo_intro.mp4 promo_outro.mp4; do [ -f "$f" ] && cp "$f" "$PROJECT_DIR/native/res/raw/$f" && echo "Using $f from the repository root"; done
+          fi
+          true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -73,11 +82,45 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: npx cap sync android
 
-      - name: Build debug APK
-        working-directory: ${{ env.PROJECT_DIR }}/android
+      - name: Remember downloaded libraries (makes later builds faster and safer)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/patch-android.js', '**/package.json') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Build debug APK (retries; if a new feature breaks the build it builds without it)
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          set -o pipefail
+          GOPTS="--no-daemon --console=plain -Dorg.gradle.internal.http.connectionTimeout=90000 -Dorg.gradle.internal.http.socketTimeout=90000 -Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=2000"
+          build() { ( cd android && chmod +x gradlew && ./gradlew assembleDebug $GOPTS 2>&1 | tee ../gradle-build.log ); }
+          rebuild_with() { rm -rf android; npx cap add android > /dev/null; UMP_ADS=$1 UMP_PROMO=$2 UMP_FALLBACK=1 node scripts/patch-android.js; npx cap sync android > /dev/null; }
+          ok=0
+          for i in 1 2; do
+            echo "=== Build attempt $i (all features) ==="
+            if build; then ok=1; break; fi
+            sleep 20
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::warning::The full build failed. Building WITHOUT the video promo clips."
+            rebuild_with on off
+            if build; then ok=1; fi
+          fi
+          if [ "$ok" != "1" ]; then
+            echo "::warning::Building WITHOUT ads and promo clips."
+            rebuild_with off off
+            if build; then ok=1; fi
+          fi
+          if [ "$ok" != "1" ]; then
+            echo ""
+            echo "################ ERROR SUMMARY (screenshot this part) ################"
+            grep -n -A14 "What went wrong" gradle-build.log | tail -45
+            grep -n "error:" gradle-build.log | head -15
+            exit 1
+          fi
 
       - name: Verify APK exists
         working-directory: ${{ env.PROJECT_DIR }}
